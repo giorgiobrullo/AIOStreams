@@ -406,11 +406,10 @@ export function cleanTitle(
 ) {
   // foldToAscii supersedes the umlaut map + NFD + diacritic strip this used to
   // do by hand, and is language-aware on top.
-  let cleaned = foldToAscii(title, language);
-
-  for (const char of ['♪', '♫', '★', '☆', '♡', '♥', '-', ';', ':']) {
-    cleaned = cleaned.replaceAll(char, ' ');
-  }
+  let cleaned = foldToAscii(title, language).replace(
+    /[♪♫★☆♡♥\-;:/\\_|~·–—]/g,
+    ' '
+  );
 
   if (options?.keepApostrophes) {
     // Normalize curly/typographic apostrophes to straight ASCII

@@ -13,7 +13,9 @@ import {
   similarPreviews,
   type FilmographyKind,
   Cache,
+  canonicalDescriptor,
   collectionMembers,
+  collectionPart,
   config as appConfig,
   contentItemType,
   defaultUserData,
@@ -372,6 +374,14 @@ export function send(
   res.json(listResult(out, wantsTotal(req) ? total : out.length, startIndex));
 }
 
+function untilClosed(res: Response): AbortSignal {
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableFinished) controller.abort();
+  });
+  return controller.signal;
+}
+
 /** Rows in flight while building a shelf; each one costs a meta lookup. */
 export const ROW_CONCURRENCY = 6;
 
@@ -580,22 +590,41 @@ async function handleItems(
   }
   if (
     pd?.k === 'boxset' ||
+    pd?.k === 'part' ||
     (pd?.k === 'movie' && !pd.p) ||
     (pd?.k === 'series' && collectionParent)
   ) {
     const meta = await getMeta(ctx, pd.t, pd.i).catch(() => null);
-    if (meta?.collection) {
-      const page = await collectionMembers(engine, meta, {
-        startIndex,
-        limit,
-        exactTotal: isKodi(ctx) && wantsTotal(req),
-        cursorKey: `${ctx.scope()}|${filterShape(req, types)}|${pd.t}|${pd.i}`,
-        select: pageFilter(req, ctx, types, { parentId }),
-        kinds: searchKindsFor(types),
-        collectionsOnly: isBoxsetOnly(types),
-      });
+    const collection =
+      meta?.collection && pd.k === 'part'
+        ? collectionPart(
+            meta.collection,
+            pd.st && pd.c
+              ? { type: pd.st, catalogId: pd.c, genre: pd.g }
+              : undefined
+          )
+        : meta?.collection;
+    if (collection) {
+      const page = await collectionMembers(
+        engine,
+        { collection },
+        {
+          startIndex,
+          limit,
+          exactTotal: isKodi(ctx) && wantsTotal(req),
+          cursorKey: `${ctx.scope()}|${filterShape(req, types)}|${canonicalDescriptor(pd)}`,
+          select: pageFilter(req, ctx, types, { parentId }),
+          kinds: searchKindsFor(types),
+          collectionsOnly: isBoxsetOnly(types),
+          signal: untilClosed(res),
+        }
+      );
       const items = await itemsFromPreviews(ctx, page.items, { parentId });
       send(req, res, applySort(req, items), page.total, startIndex);
+      return;
+    }
+    if (pd.k === 'part') {
+      send(req, res, [], 0, startIndex);
       return;
     }
     const r = await boxSetChildren(ctx, pd);
@@ -776,6 +805,7 @@ async function handleItems(
       exactTotal: isKodi(ctx) && wantsTotal(req),
       cursorKey: `${ctx.scope()}|${filterShape(req, types)}`,
       select: pageFilter(req, ctx, types, { parentId, catalog }),
+      signal: untilClosed(res),
     });
     const items = await itemsFromPreviews(ctx, page.items, {
       parentId,
@@ -982,6 +1012,12 @@ function withShowWatchedAt(
   };
 }
 
+function availableAt(item: JellyfinItem, row: WatchStateRow): number {
+  const aired =
+    typeof item.PremiereDate === 'string' ? Date.parse(item.PremiereDate) : 0;
+  return Math.max(row.sortAt, Math.min(aired || 0, Date.now()));
+}
+
 /** How many of the most recently watched shows Next Up looks through. */
 const NEXT_UP_SHOWS = 200;
 
@@ -1032,13 +1068,26 @@ router.get(
         // A part-played anchor can still come back to resume.
         if (row.played && (await caughtUpOn(ctx, d).catch(() => false)))
           return null;
-        return nextUpForSeries(ctx, d, row, { includeResumable }).then(
-          (item) => item && withShowWatchedAt(item, row),
-          () => null
+        const item = await nextUpForSeries(ctx, d, row, {
+          includeResumable,
+        }).catch(() => null);
+        return (
+          item && {
+            item: withShowWatchedAt(item, row),
+            at: availableAt(item, row),
+          }
         );
       };
+      const found: NonNullable<Awaited<ReturnType<typeof check>>>[] = [];
+      const take = (next: Awaited<ReturnType<typeof check>>) => {
+        if (!next || (next.item.UserData as { Played: boolean }).Played) return;
+        const series = String(next.item.SeriesId ?? next.item.Id);
+        if (shown.has(series)) return;
+        shown.add(series);
+        found.push(next);
+      };
       // A new check starts as each one ends, and answers are taken in the shows' order.
-      const running: Promise<JellyfinItem | null>[] = [];
+      const running: ReturnType<typeof check>[] = [];
       let started = 0;
       const fill = async () => {
         while (running.length < ROW_CONCURRENCY && started < NEXT_UP_SHOWS) {
@@ -1049,15 +1098,15 @@ router.get(
         }
       };
       await fill();
-      while (running.length && items.length < limit) {
+      while (running.length && found.length < limit) {
         const next = await running.shift()!;
         await fill();
-        if (!next || (next.UserData as { Played: boolean }).Played) continue;
-        const series = String(next.SeriesId ?? next.Id);
-        if (shown.has(series)) continue;
-        shown.add(series);
-        items.push(next);
+        take(next);
       }
+      // Checks already started cost nothing more, and may find an episode out since.
+      for (const next of await Promise.all(running)) take(next);
+      found.sort((a, b) => b.at - a.at);
+      items.push(...found.slice(0, limit).map((f) => f.item));
     }
     send(req, res, items, items.length, 0);
   })

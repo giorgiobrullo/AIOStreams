@@ -141,7 +141,7 @@ Whether a health check is currently passing. Available **everywhere**: filters, 
 | --------- | -------- | ----------------------------------------------------- |
 | `id`      | `string` | Id of a health check, quoted. Must be one you defined |
 
-Define health checks in **Miscellaneous → Health Checks**; see [conditional activation](/reference/config-expressions#conditional-activation) for what they can test and how often they run. Every check is resolved once per request, so one request sees one answer everywhere.
+Define health checks in **Advanced → Health Checks**; see [conditional activation](/reference/config-expressions#conditional-activation) for what they can test and how often they run. Every check is resolved once per request, so one request sees one answer everywhere.
 
 ```
 # Skip a group entirely while your indexer is down
@@ -388,6 +388,18 @@ Filter by where a stream's media info came from: `'probe'` (read from the file),
 
 ```
 mediaInfoQuality(streams, 'probe', 'indexer')
+```
+
+---
+
+#### `mediaInfoSource()`
+
+Filter by which source a stream's probed media info came from. Streams whose media info did not come from a probe match `'unknown'`.
+
+**Accepted values:** `'local'` `'stremthru'` `'remuxdb'` `'remote'` `'stremthru-addon'` `'unknown'`
+
+```
+mediaInfoSource(streams, 'local', 'remuxdb')
 ```
 
 ---
@@ -782,7 +794,7 @@ Streams are matched against SeaDex in two ways: by **info hash** (exact, the str
 
 <Callout type="info">
   Only active when SeaDex integration is enabled under **Filters →
-  Miscellaneous**.
+  Release checks**.
 </Callout>
 
 ```

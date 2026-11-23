@@ -1,3 +1,4 @@
+import { HEADER_PRESETS } from '@aiostreams/core/src/utils/http/header-presets';
 import type { SubtitleStyle, VideoFit } from '@/lib/settings';
 import type { Span } from '@/lib/subtitles/align';
 import type {
@@ -48,6 +49,20 @@ export interface EngineFile {
   volume: { volume: number; muted: boolean } | null;
 }
 
+/** IPTV panels can refuse a player library's own user agent. */
+const LIVE_USER_AGENT = HEADER_PRESETS.vlc['User-Agent'];
+
+const userAgentName = (headers: Record<string, string>) =>
+  Object.keys(headers).find((name) => /^user-agent$/i.test(name));
+
+export const liveUserAgent = (headers: Record<string, string> = {}) =>
+  headers[userAgentName(headers) ?? ''] ?? LIVE_USER_AGENT;
+
+export const liveHeaders = (headers: Record<string, string> = {}) =>
+  userAgentName(headers)
+    ? headers
+    : { ...headers, 'User-Agent': LIVE_USER_AGENT };
+
 export interface EngineStyle {
   subtitleStyle?: SubtitleStyle;
   fit: VideoFit;
@@ -72,6 +87,7 @@ export type EngineState = Partial<
     | 'subtitle'
     | 'passthrough'
     | 'stream'
+    | 'pictureInPicture'
   >
 >;
 
@@ -155,6 +171,8 @@ export interface PlayerEngine {
   setAudio(id: string): void;
   /** One of its own tracks, or a server subtitle. */
   setSubtitle(id: string | null): void;
+  /** The server's subtitles once more arrive, those it opened with first. */
+  setSubtitles(subtitles: ServerSubtitle[]): void;
   setSubtitleDelay?(ms: number): void;
   /** Stretches the page skips, which a player fetching ahead can leave out, or offers to, which it can fetch past early. */
   skipAhead?(skips: PlannedSkip[]): void;
@@ -164,7 +182,10 @@ export interface PlayerEngine {
   /** Draws the video in `frame` over the page, or back behind it filling the window. */
   setFrame?(frame: VideoFrame | null): void;
   toggleFullscreen?(): void;
+  /** Opens or closes a picture-in-picture window of its own. */
   togglePictureInPicture?(): void;
+  /** The page's own window shows the video, which a hidden page may still be painted for. */
+  setPictureInPicture?(open: boolean): void;
   /** The text of a subtitle file it was given, null for one it can't read; server ones are read from their address. */
   ownText?(id: string): string | null;
   /** Reports when the lines of one of the file's own subtitles show, as it reads them, until stopped. */
