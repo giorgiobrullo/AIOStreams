@@ -17,6 +17,7 @@ import {
   type PlaybackTarget,
 } from '../debrid/utils.js';
 import { isFailoverRetryableError } from './play-chain.js';
+import { torrentForPlay } from '../torrent/metainfo/index.js';
 
 export { parsePlaybackUrl, type PlaybackTarget } from '../debrid/utils.js';
 
@@ -44,44 +45,50 @@ export async function decodeFileInfo(
   }
 }
 
-function buildPlaybackInfo(
+async function buildPlaybackInfo(
   fileInfo: FileInfo,
   metadata: TitleMetadata | undefined,
   filename: string
-): PlaybackInfo {
-  return fileInfo.type === 'torrent'
-    ? {
-        type: 'torrent',
-        metadata,
-        title: fileInfo.title,
-        downloadUrl: fileInfo.downloadUrl,
-        hash: fileInfo.hash,
-        private: fileInfo.private,
-        // Prowlarr can only give us a placeholder hash for some indexers; the
-        // real one is resolved later from the .torrent. Carry it through so the
-        // qBittorrent store can match against what it already has.
-        placeholderHash: fileInfo.placeholderHash,
-        sources: fileInfo.sources,
-        index: fileInfo.index,
-        filename,
-        fileIndex: fileInfo.fileIndex,
-        serviceItemId: fileInfo.serviceItemId,
-      }
-    : {
-        type: 'usenet',
-        metadata,
-        title: fileInfo.title,
-        hash: fileInfo.hash,
-        nzb: fileInfo.nzb,
-        releaseKey: fileInfo.releaseKey,
-        indexer: fileInfo.indexer,
-        infoUrl: fileInfo.infoUrl,
-        easynewsUrl: fileInfo.easynewsUrl,
-        index: fileInfo.index,
-        filename,
-        fileIndex: fileInfo.fileIndex,
-        serviceItemId: fileInfo.serviceItemId,
-      };
+): Promise<PlaybackInfo> {
+  if (fileInfo.type === 'torrent') {
+    const found = fileInfo.hash ? undefined : await torrentForPlay(fileInfo);
+    return {
+      type: 'torrent',
+      metadata,
+      title: fileInfo.title,
+      downloadUrl: fileInfo.downloadUrl,
+      guid: fileInfo.guid,
+      indexer: fileInfo.indexer,
+      hash: fileInfo.hash ?? found!.hash,
+      private: found?.private ?? fileInfo.private,
+      // Prowlarr can only give us a placeholder hash for some indexers; the
+      // real one is resolved later from the .torrent. Carry it through so the
+      // qBittorrent store can match against what it already has.
+      placeholderHash: fileInfo.placeholderHash,
+      sources: found
+        ? [...new Set([...found.sources, ...fileInfo.sources])]
+        : fileInfo.sources,
+      index: fileInfo.index,
+      filename,
+      fileIndex: fileInfo.fileIndex,
+      serviceItemId: fileInfo.serviceItemId,
+    };
+  }
+  return {
+    type: 'usenet',
+    metadata,
+    title: fileInfo.title,
+    hash: fileInfo.hash,
+    nzb: fileInfo.nzb,
+    releaseKey: fileInfo.releaseKey,
+    indexer: fileInfo.indexer,
+    infoUrl: fileInfo.infoUrl,
+    easynewsUrl: fileInfo.easynewsUrl,
+    index: fileInfo.index,
+    filename,
+    fileIndex: fileInfo.fileIndex,
+    serviceItemId: fileInfo.serviceItemId,
+  };
 }
 
 export function decodeStoreAuth(
@@ -115,7 +122,11 @@ export async function resolvePlaybackTarget(
   if (!storeAuth) throw badRequest('Failed to decode store auth');
 
   const metadata = await metadataStore().get(target.metadataId);
-  const playbackInfo = buildPlaybackInfo(fileInfo, metadata, target.filename);
+  const playbackInfo = await buildPlaybackInfo(
+    fileInfo,
+    metadata,
+    target.filename
+  );
 
   const service = getDebridService(
     storeAuth.id,
@@ -391,8 +402,8 @@ function runParallel(
     }
 
     // Accept a winner. Abort every OTHER attempt — a loser's signal firing is how
-    // each service cleans up a discarded resolve (removeMagnet, drop the auto
-    // library entry); the winner's signal must never fire.
+    // each service cleans up a discarded resolve (removeMagnet); the winner's
+    // signal must never fire.
     function finishWin(b: { index: number; url: string }) {
       if (settled) return;
       settled = true;

@@ -41,6 +41,7 @@ import { currentHost } from './lib/hosts';
 import { isRtl } from './lib/i18n';
 import { ShellSetup, shellHost, useShellLinks } from './lib/hosts/shell';
 import { parseAppLink } from './lib/app-links';
+import { playInPlace } from './lib/playback/session';
 import { party } from './lib/party/party';
 import { toast } from 'sonner';
 import {
@@ -59,9 +60,11 @@ export default function JellyfinWebApp() {
     const html = document.documentElement;
     document.body.classList.add('jellyfin-web');
     html.dataset.host = currentHost().name;
+    html.toggleAttribute('data-keyboard-pans', !!currentHost().keyboardPans);
     return () => {
       document.body.classList.remove('jellyfin-web');
       delete html.dataset.host;
+      html.removeAttribute('data-keyboard-pans');
     };
   }, []);
   useStableScrollbar();
@@ -85,7 +88,7 @@ export default function JellyfinWebApp() {
           <ThemeStyles />
           <InputSetup router={webRouter} />
           {shellHost() && <ShellSetup />}
-          {currentHost().name === 'desktop' && <WindowControls />}
+          {currentHost().window && <WindowControls />}
           {__STANDALONE__ ? <Standalone /> : <Served />}
         </MotionConfig>
       </ThemeProvider>
@@ -199,6 +202,7 @@ function Standalone() {
     const link = parseAppLink(raw);
     if (!link) return void toast.error(t`The app cannot open that link`);
     if (link.kind === 'route') return navigate(link.path);
+    if (link.kind === 'open') return playInPlace(link.path);
     if (link.kind === 'party') return party.hold(link.invite);
     if (link.kind === 'remote') {
       const { command, server } = link;
@@ -284,6 +288,9 @@ function SharedPicker({
   );
 }
 
+const pageRendered = () =>
+  webRouter.state.status === 'idle' && !!webRouter.state.resolvedLocation;
+
 function Session({
   base,
   changeServer: leave,
@@ -296,6 +303,7 @@ function Session({
   const { phase, signIn, signInWithQuickConnect, switchUser, signOut, retry } =
     useSessionPhase(base, askAll);
   const changeServer = leave ?? currentHost().selectServer;
+  const { crashReports } = currentHost();
 
   React.useEffect(() => currentHost().start?.({ base }), [base]);
 
@@ -381,7 +389,7 @@ function Session({
         >
           <RouterProvider router={webRouter} />
           {/* Inside a session, which its report is sent through. */}
-          {shellHost() && <CrashReportDialog />}
+          {crashReports && <CrashReportDialog reports={crashReports} />}
         </SessionProvider>
       );
       break;
@@ -399,9 +407,14 @@ function Session({
           transition={{ duration: 0.18 }}
         >
           {screen}
-          {!waiting && <SplashEnd />}
+          {!waiting && (
+            <SplashEnd rendered={ready ? pageRendered : undefined} />
+          )}
         </motion.div>
       </AnimatePresence>
+      {crashReports && !ready && (
+        <CrashReportDialog reports={crashReports} canSend={false} />
+      )}
     </ServerInfoProvider>
   );
 }

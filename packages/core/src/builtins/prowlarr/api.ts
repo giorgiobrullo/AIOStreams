@@ -63,6 +63,7 @@ const ProwlarrApiIndexersListSchema = z.array(ProwlarrApiIndexerSchema);
 const ProwlarrApiSearchItemSchema = z.object({
   guid: z.string().optional(), // can sometimes be the raw magnet url
   ageHours: z.number(),
+  publishDate: z.string().optional(),
   size: z.number(),
   // Upstream trims this schema to what the addons read; the private-tracker
   // flag is derived from the indexer's privacy, which is keyed by id.

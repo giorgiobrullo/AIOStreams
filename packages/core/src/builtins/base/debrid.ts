@@ -1,4 +1,4 @@
-﻿import {
+import {
   CacheAndPlaySchema,
   Manifest,
   Meta,
@@ -19,9 +19,10 @@ import {
   getSimpleTextHash,
   getTimeTakenSincePoint,
   SERVICE_DETAILS,
+  usesCapability,
 } from '../../utils/index.js';
 import { config as appConfig } from '../../config/index.js';
-import { TorrentGrabber } from '../../utils/torrent.js';
+import { findHashes } from '../../torrent/metainfo/index.js';
 import {
   BuiltinDebridServices,
   PlaybackInfo,
@@ -29,7 +30,6 @@ import {
   NZB,
   TorrentWithSelectedFile,
   NZBWithSelectedFile,
-  UnprocessedTorrent,
   ServiceAuth,
   DebridError,
   generatePlaybackUrl,
@@ -41,7 +41,7 @@ import {
 import {
   processTorrents,
   processNZBs,
-  filterUnprocessedTorrentsPreDownload,
+  filterTorrentsBeforeFetch,
 } from '../utils/debrid.js';
 import {
   calculateAbsoluteEpisode,
@@ -90,6 +90,7 @@ export const BaseDebridConfigSchema = z.object({
   cacheAndPlay: CacheAndPlaySchema.optional(),
   autoRemoveDownloads: z.boolean().optional(),
   checkOwned: z.boolean().optional().default(true),
+  torrentLookup: z.enum(['search', 'background', 'play']).optional(),
 });
 export type BaseDebridConfig = z.infer<typeof BaseDebridConfigSchema>;
 
@@ -280,47 +281,25 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
       );
 
     // Replace private hash-less torrents with their placeholder versions.
-    // Non-private hash-less torrents proceed to .torrent download below.
+    // Other hash-less torrents go through the .torrent lookup below.
     torrentResults = [
       ...torrentResults.filter((t) => t.hash || !t.private),
       ...torrentsWithPlaceholderHash,
     ];
 
-    const torrentsToDownload = filterUnprocessedTorrentsPreDownload(
-      torrentResults.filter((t) => !t.hash && t.downloadUrl),
-      searchMetadata
-    );
-    torrentResults = torrentResults.filter((t) => t.hash);
-    if (torrentsToDownload.length > 0) {
-      this.logger.info(
-        `Fetching metadata for ${torrentsToDownload.length} torrents`
+    if (torrentResults.some((t) => !t.hash)) {
+      const worth = new Set(
+        filterTorrentsBeforeFetch(
+          torrentResults.filter((t) => !t.hash),
+          searchMetadata
+        )
       );
-      const start = Date.now();
-      const metadataPromises = torrentsToDownload.map(async (torrent) => {
-        try {
-          const metadata = await TorrentGrabber.getMetadata(torrent);
-          if (!metadata) {
-            return torrent.hash ? (torrent as Torrent) : null;
-          }
-          return {
-            ...torrent,
-            hash: metadata.hash,
-            sources: metadata.sources,
-            files: metadata.files,
-            private: metadata.private,
-          } as Torrent;
-        } catch (error) {
-          return torrent.hash ? (torrent as Torrent) : null;
-        }
+      torrentResults = await findHashes(torrentResults, {
+        lookup:
+          this.userData.torrentLookup ?? appConfig.builtins.torrent.lookup,
+        within: appConfig.builtins.torrent.lookupTimeout,
+        worth: (t) => worth.has(t),
       });
-
-      const enrichedResults = (await Promise.all(metadataPromises)).filter(
-        (r): r is Torrent => r !== null
-      );
-      this.logger.info(
-        `Got info for ${enrichedResults.length} torrents in ${getTimeTakenSincePoint(start)}`
-      );
-      torrentResults = [...torrentResults, ...enrichedResults];
     }
 
     const torrentServices = this.getTorrentServices();
@@ -334,17 +313,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
         })
       );
     }
-    if (
-      nzbServices.length === 0 &&
-      nzbResults.length > 0 &&
-      !(
-        // allow no true nzb service if all have easynewsUrl and easynews is present as service.
-        (
-          nzbResults.every((nzb) => (nzb.easynewsUrl ? true : false)) &&
-          this.userData.services.some((s) => s.id === 'easynews')
-        )
-      )
-    ) {
+    if (nzbServices.length === 0 && nzbResults.length > 0) {
       errorStreams.push(
         this._createErrorStream({
           title: `${this.name}`,
@@ -364,9 +333,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
       ),
       processNZBs(
         nzbResults,
-        nzbServices.concat(
-          this.userData.services.filter((s) => s.id === 'easynews')
-        ),
+        nzbServices,
         id,
         searchMetadata,
         this.clientIp,
@@ -376,7 +343,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
 
     let servers: string[] | undefined;
     const encodedNntpServers = this.userData?.services.find(
-      (s) => s.id === 'stremio_nntp'
+      (s) => s.id === 'nntp'
     )?.credential;
     try {
       if (encodedNntpServers) {
@@ -398,7 +365,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
     } catch (error) {
       if (error instanceof ZodError) {
         this.logger.error(
-          `Failed to parse NNTP servers for Stremio NNTP stream: ${formatZodError(error)}`
+          `Failed to parse NNTP servers for NNTP stream: ${formatZodError(error)}`
         );
       }
       throw error;
@@ -410,7 +377,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
           id: service.id,
           credential: service.credential,
         };
-        if (service.id === 'stremio_nntp' && servers) {
+        if (service.id === 'nntp' && servers) {
           acc[service.id] = servers;
         } else {
           acc[service.id] = encryptString(JSON.stringify(auth)).data ?? '';
@@ -483,29 +450,11 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
   }
 
   protected getTorrentServices(): T['services'] {
-    return this.userData.services.filter(
-      (s) =>
-        ![
-          'nzbdav',
-          'altmount',
-          'stremio_nntp',
-          'stremthru_newz',
-          'aiostreams',
-        ].includes(s.id)
-    );
+    return this.userData.services.filter((s) => usesCapability(s, 'torrents'));
   }
 
   protected getNzbServices(): T['services'] {
-    return this.userData.services.filter((s) =>
-      [
-        'nzbdav',
-        'altmount',
-        'torbox',
-        'stremio_nntp',
-        'stremthru_newz',
-        'aiostreams',
-      ].includes(s.id)
-    );
+    return this.userData.services.filter((s) => usesCapability(s, 'usenet'));
   }
 
   protected buildQueries(
@@ -713,9 +662,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
     return queries;
   }
 
-  protected abstract _searchTorrents(
-    parsedId: ParsedId
-  ): Promise<UnprocessedTorrent[]>;
+  protected abstract _searchTorrents(parsedId: ParsedId): Promise<Torrent[]>;
   protected abstract _searchNzbs(parsedId: ParsedId): Promise<NZB[]>;
 
   protected async _getSearchMetadata(
@@ -915,6 +862,8 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
         ? {
             type: 'torrent',
             downloadUrl: torrentOrNzb.downloadUrl,
+            guid: torrentOrNzb.guid,
+            indexer: torrentOrNzb.indexer,
             title: torrentOrNzb.title,
             hash: torrentOrNzb.hash,
             private: torrentOrNzb.private,
@@ -971,7 +920,7 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
 
     return {
       url:
-        torrentOrNzb.service && torrentOrNzb.service.id != 'stremio_nntp'
+        torrentOrNzb.service && torrentOrNzb.service.id != 'nntp'
           ? generatePlaybackUrl(
               encryptedStoreAuth! as string,
               metadataId!,
@@ -986,13 +935,13 @@ export abstract class BaseDebridAddon<T extends BaseDebridConfig> {
         torrentOrNzb.type === 'usenet' ? torrentOrNzb.releaseKey : undefined,
       idMatched: torrentOrNzb.confirmed === true ? true : undefined,
       servers:
-        torrentOrNzb.service?.id === 'stremio_nntp'
+        torrentOrNzb.service?.id === 'nntp'
           ? (encryptedStoreAuth as string[])
           : undefined,
       name,
       description,
       type:
-        torrentOrNzb.service?.id === 'stremio_nntp'
+        torrentOrNzb.service?.id === 'nntp'
           ? 'stremio-usenet'
           : torrentOrNzb.type,
       age: torrentOrNzb.age,

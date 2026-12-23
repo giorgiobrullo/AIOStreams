@@ -39,15 +39,6 @@ export enum ErrorCode {
   OIDC_CLAIMS_INVALID = 'OIDC_CLAIMS_INVALID',
   OIDC_USERNAME_CONFLICT = 'OIDC_USERNAME_CONFLICT',
   OIDC_NO_PERMISSIONS = 'OIDC_NO_PERMISSIONS',
-  // Community sharing
-  COMMUNITY_DISABLED = 'COMMUNITY_DISABLED',
-  COMMUNITY_BLOCKED = 'COMMUNITY_BLOCKED',
-  COMMUNITY_ACCOUNT_TOO_NEW = 'COMMUNITY_ACCOUNT_TOO_NEW',
-  COMMUNITY_SUBMISSION_LIMIT = 'COMMUNITY_SUBMISSION_LIMIT',
-  COMMUNITY_INVALID_ITEM = 'COMMUNITY_INVALID_ITEM',
-  COMMUNITY_NOT_FOUND = 'COMMUNITY_NOT_FOUND',
-  COMMUNITY_ALREADY_LIKED = 'COMMUNITY_ALREADY_LIKED',
-  COMMUNITY_VERSION_NOT_NEWER = 'COMMUNITY_VERSION_NOT_NEWER',
 }
 
 interface ErrorDetails {
@@ -175,38 +166,6 @@ export const ErrorMap: Record<ErrorCode, ErrorDetails> = {
   [ErrorCode.OIDC_NO_PERMISSIONS]: {
     statusCode: 403,
     message: 'Your account is not mapped to any AIOStreams permissions',
-  },
-  [ErrorCode.COMMUNITY_DISABLED]: {
-    statusCode: 403,
-    message: 'Community sharing is disabled on this instance',
-  },
-  [ErrorCode.COMMUNITY_BLOCKED]: {
-    statusCode: 403,
-    message: 'You have been blocked from community sharing on this instance',
-  },
-  [ErrorCode.COMMUNITY_ACCOUNT_TOO_NEW]: {
-    statusCode: 403,
-    message: 'This configuration is too new to take part in community sharing',
-  },
-  [ErrorCode.COMMUNITY_SUBMISSION_LIMIT]: {
-    statusCode: 429,
-    message: 'You have reached the daily submission limit',
-  },
-  [ErrorCode.COMMUNITY_INVALID_ITEM]: {
-    statusCode: 400,
-    message: 'The submitted item is invalid',
-  },
-  [ErrorCode.COMMUNITY_NOT_FOUND]: {
-    statusCode: 404,
-    message: 'That community item does not exist',
-  },
-  [ErrorCode.COMMUNITY_ALREADY_LIKED]: {
-    statusCode: 409,
-    message: 'This item has already been liked from your network',
-  },
-  [ErrorCode.COMMUNITY_VERSION_NOT_NEWER]: {
-    statusCode: 400,
-    message: 'The version must be higher than the published one',
   },
 };
 
@@ -383,7 +342,7 @@ const SEEDR_SERVICE = 'seedr';
 const EASYNEWS_SERVICE = 'easynews';
 const NZBDAV_SERVICE = 'nzbdav';
 const ALTMOUNT_SERVICE = 'altmount';
-const STREMIO_NNTP_SERVICE = 'stremio_nntp';
+const NNTP_SERVICE = 'nntp';
 const STREMTHRU_NEWZ_SERVICE = 'stremthru_newz';
 const QBITTORRENT_SERVICE = 'qbittorrent';
 const AIOSTREAMS_SERVICE = 'aiostreams';
@@ -404,7 +363,7 @@ const SERVICES = [
   EASYNEWS_SERVICE,
   NZBDAV_SERVICE,
   ALTMOUNT_SERVICE,
-  STREMIO_NNTP_SERVICE,
+  NNTP_SERVICE,
   STREMTHRU_NEWZ_SERVICE,
   QBITTORRENT_SERVICE,
   AIOSTREAMS_SERVICE,
@@ -423,7 +382,7 @@ export const BUILTIN_SUPPORTED_SERVICES = [
   OFFCLOUD_SERVICE,
   NZBDAV_SERVICE,
   ALTMOUNT_SERVICE,
-  STREMIO_NNTP_SERVICE,
+  NNTP_SERVICE,
   EASYNEWS_SERVICE,
   STREMTHRU_NEWZ_SERVICE,
   QBITTORRENT_SERVICE,
@@ -433,6 +392,14 @@ export const BUILTIN_SUPPORTED_SERVICES = [
 
 export type ServiceId = (typeof SERVICES)[number];
 export type BuiltinServiceId = (typeof BUILTIN_SUPPORTED_SERVICES)[number];
+
+export const SERVICE_CAPABILITIES = ['torrents', 'usenet'] as const;
+export type ServiceCapability = (typeof SERVICE_CAPABILITIES)[number];
+
+/** Service ids that saved configs, templates and older instances may still send. */
+export const LEGACY_SERVICE_IDS: Record<string, ServiceId> = {
+  stremio_nntp: NNTP_SERVICE,
+};
 
 export const MEDIAFLOW_SERVICE = 'mediaflow' as const;
 export const STREMTHRU_SERVICE = 'stremthru' as const;
@@ -485,9 +452,12 @@ const SERVICE_DETAILS: Record<
     id: ServiceId;
     name: string;
     shortName: string;
+    capabilities: ServiceCapability[];
     knownNames: string[];
     signUpText: string;
     debrid: boolean;
+    /** Why the instance doesn't offer it. */
+    disabled?: string;
     credentials: Option[];
   }
 > = {
@@ -495,6 +465,7 @@ const SERVICE_DETAILS: Record<
     id: REALDEBRID_SERVICE,
     name: 'Real-Debrid',
     shortName: 'RD',
+    capabilities: ['torrents'],
     knownNames: ['RD', 'Real Debrid', 'RealDebrid', 'Real-Debrid'],
     debrid: true,
     signUpText:
@@ -514,6 +485,7 @@ const SERVICE_DETAILS: Record<
     id: ALLDEBRID_SERVICE,
     name: 'AllDebrid',
     shortName: 'AD',
+    capabilities: ['torrents'],
     knownNames: ['AD', 'All Debrid', 'AllDebrid', 'All-Debrid'],
     debrid: true,
     signUpText:
@@ -533,6 +505,7 @@ const SERVICE_DETAILS: Record<
     id: PREMIUMIZE_SERVICE,
     name: 'Premiumize',
     shortName: 'PM',
+    capabilities: ['torrents'],
     knownNames: ['PM', 'Premiumize'],
     debrid: true,
     signUpText:
@@ -552,6 +525,7 @@ const SERVICE_DETAILS: Record<
     id: DEBRIDLINK_SERVICE,
     name: 'Debrid-Link',
     shortName: 'DL',
+    capabilities: ['torrents'],
     knownNames: ['DL', 'Debrid Link', 'DebridLink', 'Debrid-Link'],
     debrid: true,
     signUpText:
@@ -571,6 +545,7 @@ const SERVICE_DETAILS: Record<
     id: TORBOX_SERVICE,
     name: 'TorBox',
     shortName: 'TB',
+    capabilities: ['torrents', 'usenet'],
     knownNames: ['TB', 'TorBox', 'Torbox', 'TRB'],
     debrid: true,
     signUpText:
@@ -586,19 +561,28 @@ const SERVICE_DETAILS: Record<
       },
     ],
   },
-  [STREMIO_NNTP_SERVICE]: {
-    id: STREMIO_NNTP_SERVICE,
-    name: 'Stremio NNTP',
-    shortName: 'SN',
-    knownNames: ['SN', 'Stremio NNTP', 'StremioNntp', 'Stremio-NNTP'],
+  [NNTP_SERVICE]: {
+    id: NNTP_SERVICE,
+    name: 'NNTP',
+    shortName: 'UN',
+    capabilities: ['usenet'],
+    knownNames: [
+      'UN',
+      'NNTP',
+      'SN',
+      'Stremio NNTP',
+      'StremioNntp',
+      'Stremio-NNTP',
+    ],
     debrid: false,
     signUpText:
-      "Stream usenet directly from your provider via Stremio's NNTP client.",
+      'Stream usenet straight from your provider, played by the client itself.',
     credentials: [
       {
         id: 'note',
         name: '',
-        description: `This is a new Stremio feature that allows Stremio to connect directly to Usenet NNTP servers you provide. It is currently [only supported on Stremio V5 Desktop](https://blog.stremio.com/stremio-new-stream-sources-usenet-rar-zip-ftp-and-more/).`,
+        description:
+          "These streams only play in clients with their own usenet engine, which connect to the servers below themselves: the AIOStreams apps, Stremio on some platforms and versions, and Nuvio's beta. Running your own instance? The AIOStreams service streams from the server instead, on any client. [Which to choose](https://aiostreams.org/guides/usenet#client-or-server).",
         type: 'alert',
         intent: 'warning',
       },
@@ -615,6 +599,7 @@ const SERVICE_DETAILS: Record<
     id: NZBDAV_SERVICE,
     name: 'NzbDAV',
     shortName: 'ND',
+    capabilities: ['usenet'],
     knownNames: ['ND'],
     debrid: false,
     signUpText: 'Stream usenet directly from your provider via Nzb DAV.',
@@ -681,17 +666,18 @@ const SERVICE_DETAILS: Record<
     id: AIOSTREAMS_SERVICE,
     name: 'AIOStreams',
     shortName: 'AIO',
+    capabilities: ['torrents', 'usenet'],
     knownNames: ['AIO', 'AIO Usenet', 'NZB', 'Native Usenet'],
     // Streams from the operator's own NNTP providers, not a debrid host - same
     // classification as nzbdav / altmount / stremthru_newz.
     debrid: false,
     signUpText:
-      'Stream directly from your own NNTP providers via the built-in usenet engine. Providers are configured globally by the administrator.',
+      "Stream through this instance's own usenet engine, and its torrent engine where the administrator runs one.",
     credentials: [
       {
         id: 'note',
         name: 'Configuration Help',
-        description: `NNTP providers for this engine are configured **globally by the administrator** (Settings → Usenet), not here.\n\nTo authorise streaming through the built-in engine, provide an AIOStreams Auth Token below: a \`username:password\` pair defined in the \`AIOSTREAMS_AUTH\` environment variable.`,
+        description: `The usenet engine's NNTP providers and the torrent engine are set up **by the administrator** (Settings → Usenet and Settings → Torrents), not here. Torrents are only offered where the administrator has turned the torrent engine on.\n\nTo authorise streaming through the engines, provide an AIOStreams Auth Token below: a \`username:password\` pair defined in the \`AIOSTREAMS_AUTH\` environment variable.`,
         type: 'alert',
         intent: 'info',
         required: false,
@@ -700,7 +686,7 @@ const SERVICE_DETAILS: Record<
         id: 'aiostreamsAuth',
         name: 'AIOStreams Auth Token',
         description:
-          'A `username:password` pair for your AIOStreams instance, defined in the `AIOSTREAMS_AUTH` environment variable. Required to authorise streaming through the built-in usenet engine.',
+          'A `username:password` pair for your AIOStreams instance, defined in the `AIOSTREAMS_AUTH` environment variable. Required to authorise streaming through the built-in engines.',
         type: 'password',
         required: true,
       },
@@ -710,6 +696,7 @@ const SERVICE_DETAILS: Record<
     id: ALTMOUNT_SERVICE,
     name: 'AltMount',
     shortName: 'AM',
+    capabilities: ['usenet'],
     knownNames: ['AM'],
     debrid: false,
     signUpText: 'Stream usenet directly from your provider via AltMount.',
@@ -777,6 +764,7 @@ const SERVICE_DETAILS: Record<
     id: OFFCLOUD_SERVICE,
     name: 'Offcloud',
     shortName: 'OC',
+    capabilities: ['torrents'],
     knownNames: ['OC', 'Offcloud'],
     debrid: true,
     signUpText:
@@ -812,6 +800,7 @@ const SERVICE_DETAILS: Record<
     id: PUTIO_SERVICE,
     name: 'put.io',
     shortName: 'P.IO',
+    capabilities: ['torrents'],
     knownNames: ['PO', 'put.io', 'putio'],
     debrid: true,
     signUpText: "Don't have an account? [Sign up here](https://put.io/)",
@@ -838,6 +827,7 @@ const SERVICE_DETAILS: Record<
     id: EASYNEWS_SERVICE,
     name: 'Easynews',
     shortName: 'EN',
+    capabilities: ['usenet'],
     knownNames: ['EN', 'Easynews'],
     debrid: false,
     signUpText:
@@ -863,6 +853,7 @@ const SERVICE_DETAILS: Record<
     id: EASYDEBRID_SERVICE,
     name: 'EasyDebrid',
     shortName: 'ED',
+    capabilities: ['torrents'],
     knownNames: ['ED', 'EasyDebrid'],
     debrid: true,
     signUpText:
@@ -882,6 +873,7 @@ const SERVICE_DETAILS: Record<
     id: DEBRIDER_SERVICE,
     name: 'Debrider',
     shortName: 'DR',
+    capabilities: ['torrents'],
     knownNames: ['DBD', 'DR', 'DER', 'DB', 'Debrider'],
     debrid: true,
     signUpText: "Don't have an account? [Sign up here](https://debrider.app/)",
@@ -900,6 +892,7 @@ const SERVICE_DETAILS: Record<
     id: PIKPAK_SERVICE,
     name: 'PikPak',
     shortName: 'PKP',
+    capabilities: ['torrents'],
     knownNames: ['PP', 'PikPak', 'PKP'],
     debrid: true,
     signUpText:
@@ -925,6 +918,7 @@ const SERVICE_DETAILS: Record<
     id: SEEDR_SERVICE,
     name: 'Seedr',
     shortName: 'SDR',
+    capabilities: ['torrents'],
     knownNames: ['SR', 'Seedr', 'SDR'],
     debrid: true,
     signUpText:
@@ -944,6 +938,7 @@ const SERVICE_DETAILS: Record<
     id: STREMTHRU_NEWZ_SERVICE,
     name: 'StremThru Newz',
     shortName: 'ST',
+    capabilities: ['usenet'],
     knownNames: ['ST', 'StremThru Newz', 'StremThruNewz'],
     debrid: false,
     signUpText:
@@ -979,6 +974,7 @@ const SERVICE_DETAILS: Record<
     id: QBITTORRENT_SERVICE,
     name: 'qBittorrent',
     shortName: 'QB',
+    capabilities: ['torrents'],
     knownNames: ['QB', 'qBittorrent', 'qBit'],
     debrid: false,
     signUpText:
@@ -1038,6 +1034,7 @@ const SERVICE_DETAILS: Record<
     id: TORRIN_SERVICE,
     name: 'Torrin',
     shortName: 'TR',
+    capabilities: ['torrents'],
     knownNames: ['TR', 'TI', 'TRN', 'Torrin'],
     debrid: true,
     signUpText:
@@ -1601,7 +1598,7 @@ export const SORT_CRITERIA_DETAILS: Record<
     name: 'SeaDex',
     defaultDirection: 'desc',
     description:
-      'Whether the stream is a SeaDex release (curated best anime releases from releases.moe)',
+      'Whether the stream is a SeaDex release (curated best anime releases from seadex.moe)',
     ascendingDescription: 'Streams that are not listed on SeaDex are preferred',
     descendingDescription:
       'Streams that are marked as the Best release on SeaDex are preferred, followed by the Alternative release',
@@ -1893,10 +1890,10 @@ export {
   SEEDR_SERVICE,
   NZBDAV_SERVICE,
   ALTMOUNT_SERVICE,
-  STREMIO_NNTP_SERVICE,
+  QBITTORRENT_SERVICE,
+  NNTP_SERVICE,
   EASYNEWS_SERVICE,
   STREMTHRU_NEWZ_SERVICE,
-  QBITTORRENT_SERVICE,
   AIOSTREAMS_SERVICE,
   SERVICE_DETAILS,
   TOP_LEVEL_OPTION_DETAILS,

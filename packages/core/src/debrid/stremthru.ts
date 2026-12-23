@@ -10,6 +10,7 @@ import {
   getTimeTakenSincePoint,
   makeUrlLogSafe,
 } from '../utils/index.js';
+import { QBITTORRENT_SERVICE } from '../utils/constants.js';
 import {
   selectFileInTorrentOrNZB,
   Torrent,
@@ -31,6 +32,7 @@ import {
 } from './base.js';
 import assert from 'assert';
 import { queueStremThruMediaInfo } from '../media-info/sources/stremthru.js';
+import { fileToAdd } from '../torrent/metainfo/index.js';
 
 const logger = createLogger('debrid:stremthru');
 
@@ -420,8 +422,15 @@ export class StremThruService
     return await this._addMagnet({ magnet });
   }
 
-  public async addTorrent(torrent: string): Promise<DebridDownload> {
-    return await this._addMagnet({ torrent });
+  public async addTorrent(
+    file: Buffer,
+    name?: string
+  ): Promise<DebridDownload> {
+    return await this._addMagnet({
+      torrent: new File([new Uint8Array(file)], name ?? 'download.torrent', {
+        type: 'application/x-bittorrent',
+      }),
+    });
   }
 
   public async _addMagnet(
@@ -998,6 +1007,19 @@ export class StremThruService
     await DebridFailureCache.check(this.serviceName, 'torrent', hash);
 
     let magnetDownload: DebridDownload;
+    // Never hand a .torrent to a shared debrid service (Torbox/RD/AllDebrid/etc.) unless the
+    // torrent is known to be public: a private tracker's file holds our passkey in its announce
+    // list. Parsers that leave `private` undefined could be private indexers (e.g. Torznab
+    // without a `<type>` element), so only an explicit `false` counts.
+    const torrentFile =
+      playbackInfo.serviceItemId ||
+      playbackInfo.private !== false ||
+      this.serviceName === QBITTORRENT_SERVICE
+        ? undefined
+        : await fileToAdd(
+            playbackInfo,
+            (await this.checkCacheGet(hash))?.status === 'cached'
+          );
     if (playbackInfo.serviceItemId) {
       logger.debug(`Resolving library torrent item by serviceItemId`, {
         serviceItemId: playbackInfo.serviceItemId,
@@ -1008,25 +1030,20 @@ export class StremThruService
         id: magnetDownload.id,
       });
     } else if (
-      // Never call addTorrent() unless we can rule out a private tracker.
-      // The .torrent file fetched from a private tracker contains our passkey
-      // in its announce list; handing the downloadUrl to a shared debrid
-      // service (Torbox/RD/AllDebrid/etc.) exposes that passkey to their
-      // infrastructure. We gate on `private === false` explicitly — any
-      // parser that leaves `private` as `undefined` could be a private
-      // indexer (e.g. Torznab without a `<type>` element), so we default-deny.
-      // qBittorrent is always allowed: it runs on user-controlled infra where
-      // announcing with our passkey is exactly how it's supposed to work.
-      (playbackInfo.private === false || this.serviceName === 'qbittorrent') &&
+      // qBittorrent runs on user-controlled infrastructure, where announcing with our passkey is
+      // how it's supposed to work: it gets the download URL and fetches the .torrent itself, at
+      // play and never while browsing.
+      this.serviceName === QBITTORRENT_SERVICE &&
       (playbackInfo.private !== undefined || playbackInfo.placeholderHash) &&
       playbackInfo.downloadUrl &&
-      appConfig.builtins.debrid.useTorrentDownloadUrl &&
       (await this.checkCacheGet(hash))?.status !== 'cached'
     ) {
       logger.debug(
         `Adding torrent to ${this.serviceName} for ${makeUrlLogSafe(playbackInfo.downloadUrl)}`
       );
-      magnetDownload = await this.addTorrent(playbackInfo.downloadUrl);
+      magnetDownload = await this._addMagnet({
+        torrent: playbackInfo.downloadUrl,
+      });
 
       // Map placeholder → real hash so future cache checks and polling work
       const realHash = magnetDownload.hash;
@@ -1052,6 +1069,18 @@ export class StremThruService
           id: magnetDownload.id,
         }
       );
+    } else if (torrentFile) {
+      logger.debug(`Adding torrent to ${this.serviceName} from its file`, {
+        hash,
+      });
+      magnetDownload = await this.addTorrent(
+        torrentFile,
+        `${playbackInfo.title ?? hash}.torrent`
+      );
+      logger.debug(`Torrent added from its file`, {
+        status: magnetDownload.status,
+        id: magnetDownload.id,
+      });
     } else {
       let magnet = `magnet:?xt=urn:btih:${hash}`;
       if (playbackInfo.filename) {

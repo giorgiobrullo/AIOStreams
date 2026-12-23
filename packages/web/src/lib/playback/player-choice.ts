@@ -2,7 +2,6 @@ import { t } from '@lingui/core/macro';
 import { currentHost } from '@/lib/hosts';
 import { settings } from '@/lib/settings';
 import { storage } from '@/lib/storage';
-import { appBridge } from '@/lib/hosts/shell/bridge';
 
 type Platform = 'ios' | 'android' | 'macos';
 
@@ -116,7 +115,7 @@ function migrate() {
 migrate();
 
 function platform(): Platform | null {
-  if (appBridge()?.platform === 'macos') return 'macos';
+  if (currentHost().app?.system === 'macos') return 'macos';
   const ua = navigator.userAgent;
   if (/android/i.test(ua)) return 'android';
   if (/iphone|ipad|ipod/i.test(ua)) return 'ios';
@@ -141,7 +140,7 @@ export function chosenPlayer(): PlayerChoice {
   if (host.play) return { kind: 'app' };
   const id = settings.player.choice.read();
   const launched = LAUNCHED_PLAYERS.find((p) => p.id === id);
-  if (launched && host.name === 'desktop')
+  if (launched && host.playerFeatures?.includes('launch'))
     return { kind: 'launched', ...launched };
   const preset = linkPreset(id);
   if (preset) return { kind: 'link', ...preset };
@@ -152,17 +151,27 @@ export function chosenPlayer(): PlayerChoice {
 }
 
 /** What the player chosen here plays besides a plain address. */
-export function playerSupport(): { headers: boolean; youtube: boolean } {
+export function playerSupport(): PlaySupport {
   const host = currentHost();
   const page = !host.play && !!host.player && chosenPlayer().kind !== 'link';
   return {
     headers: page && !!host.playerFeatures?.includes('headers'),
     youtube: page && !!host.resolveYouTube,
+    torrent: page && !!host.streams?.torrent && settings.p2p.enabled.read(),
+    usenet: page && !!host.streams?.usenet && settings.usenet.enabled.read(),
   };
+}
+
+export interface PlaySupport {
+  headers: boolean;
+  youtube: boolean;
+  torrent: boolean;
+  usenet: boolean;
 }
 
 /** Each version is still checked as it opens. */
 export const canPlayWithWebGpu = () =>
+  !currentHost().tv &&
   isSecureContext &&
   'gpu' in navigator &&
   typeof VideoDecoder === 'function' &&
@@ -186,8 +195,9 @@ export function playerOptions(
   return [
     {
       value: 'app',
-      label:
-        currentHost().name === 'desktop' ? t`Built-in mpv` : t`Built-in player`,
+      label: currentHost().playerOptions?.includes('mpv-folder')
+        ? t`Built-in mpv`
+        : t`Built-in player`,
     },
     ...LAUNCHED_PLAYERS.filter(
       (p) => p.id === current || launched.includes(p.id)

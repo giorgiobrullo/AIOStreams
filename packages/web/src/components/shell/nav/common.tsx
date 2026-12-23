@@ -49,13 +49,6 @@ export function NavTab({
   );
 }
 
-export function select(item: SidebarItem) {
-  return (e: React.MouseEvent<HTMLButtonElement>) => {
-    (document.activeElement as HTMLElement | null)?.blur();
-    item.onClick?.(e);
-  };
-}
-
 /** Pages the bottom bar shows; every page is in the bar and its menu, so a stylesheet can move any. */
 const BAR_PAGES: ReadonlySet<string> = new Set([
   'home',
@@ -80,7 +73,7 @@ export function NavEntry({
   item: Pick<SidebarItem, 'id' | 'name' | 'isCurrent'>;
   icon: React.ReactNode;
   labelClassName?: string;
-} & React.ButtonHTMLAttributes<HTMLButtonElement>) {
+} & React.ComponentProps<'button'>) {
   return (
     <button
       type="button"

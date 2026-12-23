@@ -2,7 +2,14 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import React from 'react';
 import { toast } from 'sonner';
-import { BiHistory, BiMicrophone, BiSearch, BiX } from 'react-icons/bi';
+import {
+  BiCog,
+  BiHistory,
+  BiMicrophone,
+  BiPlayCircle,
+  BiSearch,
+  BiX,
+} from 'react-icons/bi';
 import { Button, IconButton } from '@aiostreams/ui/button';
 import {
   ContextMenu,
@@ -13,6 +20,7 @@ import {
 import { TextInput } from '@aiostreams/ui/text-input';
 import { cn } from '@aiostreams/ui/core/styling';
 import { useDebounce } from '@aiostreams/ui/hooks/debounce';
+import { tvLayout } from '@/lib/device';
 import { currentHost, type Hearing } from '@/lib/hosts';
 import { useAction } from '@/lib/input';
 import { useSession } from '@/lib/jellyfin/session';
@@ -25,6 +33,7 @@ import {
   useSchedules,
 } from '@/features/live-tv/live-tv';
 import { settings, useSetting } from '@/lib/settings';
+import { linkProblem, parseLink, type PlayLink } from '@/lib/playback/links';
 import { useSearchHistory } from './search-history';
 import { cardImages, cardShape, animatedPosterOf } from '@/lib/artwork/urls';
 import { itemSubtitle, progressOf } from '@/lib/format';
@@ -41,6 +50,7 @@ import { ItemMenu } from '@/components/media/item-menu';
 import { PeopleRow } from '@/components/media/people';
 
 const SUGGESTIONS = 5;
+const SEARCH_AFTER_MS = 1000;
 
 function nameWords(text: string): string[] {
   return (
@@ -55,11 +65,17 @@ function nameWords(text: string): string[] {
 export function SearchPage({ initialTerm }: { initialTerm: string }) {
   const { client, user } = useSession();
   const [term, setTerm] = React.useState(initialTerm);
-  // A term picked rather than typed, which searches at once and suggests nothing.
+  // A term picked rather than typed, which suggests nothing.
   const [chosen, setChosen] = React.useState(initialTerm);
+  const [searched, setSearched] = React.useState(initialTerm);
   const typed = term.trim();
-  const debounced = useDebounce(typed, 400);
-  const query = typed === chosen ? typed : debounced;
+  React.useEffect(() => {
+    const timer = setTimeout(() => setSearched(typed), SEARCH_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [typed]);
+  // A link plays rather than searches, and isn't kept as a recent search.
+  const link = React.useMemo(() => parseLink(typed), [typed]);
+  const query = link || !typed ? '' : searched;
   const [combine] = useSetting(settings.interface.combineSearch);
   // One search per kind, so neither fills the other's result limit.
   const mixed = useSearch(query, 'Movie,Series', combine);
@@ -78,7 +94,7 @@ export function SearchPage({ initialTerm }: { initialTerm: string }) {
   const episodeItems = episodes.isPlaceholderData
     ? []
     : (episodes.data?.Items ?? []);
-  const suggesting = typed !== chosen;
+  const suggesting = typed !== chosen && !link;
   const suggestions = useSearchSuggestions(
     useDebounce(typed, 200),
     SUGGESTIONS,
@@ -89,11 +105,12 @@ export function SearchPage({ initialTerm }: { initialTerm: string }) {
     const next = picked.trim();
     setTerm(next);
     setChosen(next);
+    setSearched(next);
     history.add(next);
   };
   const voice = useVoice(choose, setTerm);
   // A remote reaches the microphone in one press, and the keyboard only on Select.
-  const voiceFirst = !!voice && !!currentHost().tv;
+  const voiceFirst = !!voice && tvLayout();
 
   // Keeps the term in the address, so back returns to the same results.
   React.useEffect(() => {
@@ -166,10 +183,12 @@ export function SearchPage({ initialTerm }: { initialTerm: string }) {
           value={term}
           onValueChange={setTerm}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') choose(term);
+            if (e.key !== 'Enter') return;
+            if (!link) choose(term);
+            else if (!linkProblem(link)) navigate(to.link(typed));
           }}
           placeholder={
-            voice?.hearing ? t`Listening…` : t`Movies, shows and people`
+            voice?.hearing ? t`Listening…` : t`Movies, shows, people or a link`
           }
           leftIcon={<BiSearch className="text-xl" />}
           data-ui="search-input"
@@ -177,6 +196,7 @@ export function SearchPage({ initialTerm }: { initialTerm: string }) {
         />
         {!voiceFirst && voice?.button}
       </div>
+      {link && <LinkRow link={link} text={typed} />}
       {hints.length > 0 && (
         <ul data-ui="search-suggestions" className="-mx-2 max-w-xl">
           {hints.map((hint) => (
@@ -231,7 +251,7 @@ export function SearchPage({ initialTerm }: { initialTerm: string }) {
                     </ContextMenuItem>
                   </ContextMenuContent>
                 </ContextMenu>
-                {!currentHost().tv && (
+                {!tvLayout() && (
                   <IconButton
                     size="sm"
                     intent="gray-basic"
@@ -342,6 +362,43 @@ function ChannelRow({
         />
       ))}
     </MediaRow>
+  );
+}
+
+/** Plays the link, or says why this device can't, opening the settings where one would let it. */
+function LinkRow({ link, text }: { link: PlayLink; text: string }) {
+  const problem = linkProblem(link);
+  const fix = problem?.inSettings;
+  const Icon = fix ? BiCog : BiPlayCircle;
+  return (
+    <div data-ui="search-link" className="-mx-2 flex max-w-xl">
+      <button
+        type="button"
+        data-focus="own"
+        disabled={!!problem && !fix}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-lg px-2 py-2 text-start transition-colors focus-visible:bg-white/10 enabled:hover:bg-white/[0.04] disabled:opacity-60 [[data-tv]_&]:py-3"
+        onClick={() => navigate(fix ? to.settings('player') : to.link(text))}
+      >
+        <Icon className="flex-none text-2xl text-[--muted]" />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate">
+            {link.kind === 'file' ? (
+              <Trans>Play file</Trans>
+            ) : (
+              <Trans>Play link</Trans>
+            )}
+          </span>
+          <span
+            className={cn(
+              'block text-sm text-[--muted]',
+              !problem && 'truncate'
+            )}
+          >
+            {problem?.reason ?? link.name}
+          </span>
+        </span>
+      </button>
+    </div>
   );
 }
 
@@ -483,7 +540,7 @@ function useVoice(
       <IconButton
         data-ui="search-voice"
         data-listening={!!hearing || undefined}
-        autoFocus={!!currentHost().tv}
+        autoFocus={tvLayout()}
         intent={hearing ? 'primary' : 'gray-subtle'}
         className="relative rounded-full"
         icon={<BiMicrophone className="text-xl" />}

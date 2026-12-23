@@ -35,6 +35,8 @@ export class FeatureControl {
   }
 
   public static get disabledServices(): Map<string, string> {
+    // qBittorrent is served through StremThru here, so it needs no folder mounted on this
+    // instance (upstream disables it without QBITTORRENT_ALLOWED_ROOTS).
     return parseReasonMap(config.userLimits.disabled.services);
   }
 
