@@ -7,6 +7,7 @@ import {
   appConfig,
   Cache,
   getSimpleTextHash,
+  decryptString,
   encryptString,
   toUrlSafeBase64,
   fromUrlSafeBase64,
@@ -1173,6 +1174,35 @@ export interface PlaybackTarget {
   filename: string;
 }
 
+/** Stands where an owned playback URL has its store auth, in a wrapped addon URL. */
+export const EXTERNAL_PLAYBACK = 'external';
+
+/**
+ * Wrap an addon's own debrid URL in a playback URL of ours, so a click on it reaches
+ * the failover chain. The original travels encrypted, and still plays once the chain
+ * has expired. Returns undefined when it cannot be encrypted.
+ */
+export function wrapExternalPlayback(
+  url: string,
+  fallbackKey: string,
+  filename: string | undefined
+): string | undefined {
+  const encrypted = encryptString(url);
+  if (!encrypted.success) return undefined;
+  return `${appConfig.bootstrap.baseUrl}${PLAYBACK_PATH_PREFIX}${EXTERNAL_PLAYBACK}/${fallbackKey}/${encrypted.data}/-/${encodeURIComponent(filename ?? 'unknown')}`;
+}
+
+/** The addon URL inside a {@link wrapExternalPlayback} URL. */
+export function unwrapExternalPlayback(url: string): string | undefined {
+  const idx = url.indexOf(PLAYBACK_PATH_PREFIX);
+  if (idx === -1) return undefined;
+  const segments = url.slice(idx + PLAYBACK_PATH_PREFIX.length).split('/');
+  if (segments.length < 5 || segments[0] !== EXTERNAL_PLAYBACK)
+    return undefined;
+  const decrypted = decryptString(segments[2]);
+  return decrypted.success ? decrypted.data : undefined;
+}
+
 /** Split an owned playback URL back into its resolvable pieces. */
 export function parsePlaybackUrl(url: string): PlaybackTarget | undefined {
   const idx = url.indexOf(PLAYBACK_PATH_PREFIX);
@@ -1180,7 +1210,8 @@ export function parsePlaybackUrl(url: string): PlaybackTarget | undefined {
   const rest = url.slice(idx + PLAYBACK_PATH_PREFIX.length);
   // {storeAuth}/{fallbackKey}/{fileInfo}/{metadataId}/{filename}
   const segments = rest.split('/');
-  if (segments.length < 5) return undefined;
+  if (segments.length < 5 || segments[0] === EXTERNAL_PLAYBACK)
+    return undefined;
   return {
     encryptedStoreAuth: segments[0],
     // segments[1] is the fallback key, not needed to re-resolve a target.

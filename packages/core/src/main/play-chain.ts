@@ -12,6 +12,7 @@ import {
   buildFallbackKey,
   encodeFallbackKey,
   setPlaybackFallbackKey,
+  wrapExternalPlayback,
   PLAYBACK_PATH_PREFIX,
 } from '../debrid/utils.js';
 
@@ -150,6 +151,16 @@ export function isExternalDebridFailover(
   }
 }
 
+/** Our route resolves a wrapped link without the headers or login it may need. */
+function canWrapExternal(s: ParsedStream): boolean {
+  if (Object.keys(s.requestHeaders ?? {}).length > 0) return false;
+  try {
+    return !new URL(s.url!).username;
+  } catch {
+    return false;
+  }
+}
+
 /** Content-stable-ish identity for the chain cache key. */
 function streamIdentity(s: ParsedStream): string {
   if (s.type === 'usenet') return s.nzbUrl ?? s.url ?? '';
@@ -248,17 +259,20 @@ export async function buildPlayChain(
     'stored play chain'
   );
 
-  // Stamp each owned eligible URL with its chain position. External items carry no
-  // fallback key and are not controlled by us, so they can be failover targets but
-  // a direct click on one won't fail over. Items whose type/cross-type filtering
-  // leaves no targets simply resolve to an empty slice (no failover).
+  // Stamp each owned eligible URL with its chain position, and wrap each external one
+  // in a playback URL of ours so a click on it fails over too. Items whose
+  // type/cross-type filtering leaves no targets simply resolve to an empty slice (no
+  // failover).
   for (let i = 0; i < eligible.length; i++) {
     const url = eligible[i].url;
-    if (items[i].kind !== 'owned' || !url) continue;
-    eligible[i].url = setPlaybackFallbackKey(
-      url,
-      encodeFallbackKey(i, opts.maxAttempts, listKey)
-    );
+    if (!url) continue;
+    const key = encodeFallbackKey(i, opts.maxAttempts, listKey);
+    if (items[i].kind === 'owned') {
+      eligible[i].url = setPlaybackFallbackKey(url, key);
+    } else if (canWrapExternal(eligible[i])) {
+      eligible[i].url =
+        wrapExternalPlayback(url, key, eligible[i].filename) ?? url;
+    }
   }
 }
 
@@ -373,6 +387,34 @@ export async function getPlayChain(
       fallbacks.push({ ...item, rank, isVariant: false });
       addVariants(item.variants, rank);
       rank++;
+    }
+  }
+
+  // A downloading service (qBittorrent) can serve what no debrid has, so the cap never
+  // cuts all of them: the last attempt goes to the best-placed one.
+  const downloads = (it: PlayChainItem) =>
+    !!it.serviceId && constants.DOWNLOADING_SERVICES.includes(it.serviceId);
+  if (
+    maxAttempts > 0 &&
+    !fallbacks.some(downloads) &&
+    !(clickedItem && downloads(clickedItem))
+  ) {
+    const reachable = record.onlySameReleaseFailover
+      ? []
+      : record.items.slice(decoded.index + 1);
+    const variantsOf = (it: PlayChainItem | undefined) =>
+      record.sameReleaseLimit > 0 ? (it?.variants ?? []) : [];
+    const reserve = [
+      ...variantsOf(clickedItem),
+      ...reachable.flatMap((it) => [it, ...variantsOf(it)]),
+    ].find((it) => downloads(it) && passesFilter(it));
+    if (reserve) {
+      if (fallbacks.length >= maxAttempts) fallbacks.length = maxAttempts - 1;
+      fallbacks.push({
+        ...reserve,
+        rank: (fallbacks.at(-1)?.rank ?? 0) + 1,
+        isVariant: false,
+      });
     }
   }
 

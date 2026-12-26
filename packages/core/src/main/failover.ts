@@ -164,9 +164,9 @@ function parseContentRangeTotal(value: string | null): number | undefined {
 
 /**
  * Resolve an external addon debrid URL by probing it without following redirects.
- * Heuristic: a redirect that stays on the addon's own host is probably a static
- * error video served in place of a dead link; a redirect to a different host is the
- * real debrid CDN URL (success). A 2xx video response with some content length / range heuristics
+ * Heuristic: a redirect to a different host is the real debrid CDN URL (success). One
+ * that stays on the addon's own host is either its proxy or a static error video, so it
+ * is followed and judged by the file it serves. A 2xx video response with some content length / range heuristics
  * means the addon serves the bytes directly, so the original URL is returned. Anything else is a retryable
  * failure (a plain Error, so the chain advances to the next target).
  *
@@ -176,7 +176,8 @@ function parseContentRangeTotal(value: string | null): number | undefined {
 export async function resolveExternalTarget(
   url: string,
   ctx: { clientIp?: string },
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  ownHostRedirects = 3
 ): Promise<string | undefined> {
   const host = (() => {
     try {
@@ -202,7 +203,15 @@ export async function resolveExternalTarget(
         throw new Error('external target redirect had no Location header');
       }
       if (isOwnHostRedirect(url, location)) {
-        throw new Error('external target redirected to an error video');
+        if (ownHostRedirects <= 0) {
+          throw new Error('external target kept redirecting to itself');
+        }
+        return await resolveExternalTarget(
+          new URL(location, url).toString(),
+          ctx,
+          signal,
+          ownHostRedirects - 1
+        );
       }
       logger.debug({ host }, 'external target resolved to off-host redirect');
       return location;
@@ -298,6 +307,12 @@ export interface RunPlayChainConfig {
   /** Overall deadline before giving up (ms). */
   maxWaitMs: number;
   /**
+   * Deadline of a downloading attempt, counted from its launch (ms). It starts last and
+   * waits for a download, so what is left of `maxWaitMs` would cut it off. Defaults to
+   * `maxWaitMs`.
+   */
+  downloadMaxWaitMs?: number;
+  /**
    * Delay before launching the next attempt when it shares the previous attempt's
    * rank (a same-release variant). Defaults to 0 (no head-start needed).
    */
@@ -382,6 +397,8 @@ function runParallel(
     // are not real wins, but are remembered so we report "downloading" over an error
     // if nothing ready arrives. They count as settled for hasLowerPending().
     const downloading = new Set<number>();
+    // Still in flight when the deadline handed over to a downloading attempt.
+    const abandoned = new Set<number>();
     let best: { index: number; rank: number; url: string } | null = null;
     let settled = false;
     const rankOf = (idx: number): number => attempts[idx]?.rank ?? idx;
@@ -393,7 +410,7 @@ function runParallel(
     let staggerTimer: NodeJS.Timeout | undefined;
     let graceTimer: NodeJS.Timeout | undefined;
 
-    const deadline = setTimeout(onDeadline, cfg.maxWaitMs);
+    let deadline = setTimeout(onDeadline, cfg.maxWaitMs);
 
     function clearTimers() {
       clearTimeout(deadline);
@@ -430,7 +447,10 @@ function runParallel(
       if (settled) return;
       settled = true;
       clearTimers();
-      for (const c of controllers) c?.abort();
+      // An abort removes the download, which is wanted for the next try.
+      controllers.forEach((c, i) => {
+        if (!(attempts[i].downloads && downloading.has(i))) c?.abort();
+      });
       if (downloading.size > 0) {
         logger.warn(
           {
@@ -467,8 +487,24 @@ function runParallel(
         },
         'failover deadline reached'
       );
-      if (best) finishWin(best);
-      else finishNoWinner();
+      if (best) {
+        finishWin(best);
+        return;
+      }
+      // The others hung until now: the downloading attempt still gets its turn.
+      const next = attempts.findIndex((a, i) => i >= launched && a.downloads);
+      if (next === -1) {
+        finishNoWinner();
+        return;
+      }
+      if (staggerTimer) clearTimeout(staggerTimer);
+      for (let i = 0; i < launched; i++) {
+        if (!failed.has(i) && !downloading.has(i)) abandoned.add(i);
+      }
+      launched = next;
+      active = 0;
+      for (const i of abandoned) controllers[i]?.abort();
+      launchNext();
     }
 
     // Is a higher-priority (strictly-lower-RANK) attempt still in flight? Same-rank
@@ -512,9 +548,17 @@ function runParallel(
       const controller = new AbortController();
       controllers[i] = controller;
       active++;
+      if (attempts[i].downloads) {
+        clearTimeout(deadline);
+        deadline = setTimeout(
+          onDeadline,
+          cfg.downloadMaxWaitMs ?? cfg.maxWaitMs
+        );
+      }
 
       attempts[i].resolve(controller.signal).then(
         (url) => {
+          if (abandoned.has(i)) return;
           active--;
           if (settled) return;
           if (url) {
@@ -539,6 +583,7 @@ function runParallel(
           }
         },
         (err: Error) => {
+          if (abandoned.has(i)) return;
           active--;
           failed.add(i);
           errors.push(err);

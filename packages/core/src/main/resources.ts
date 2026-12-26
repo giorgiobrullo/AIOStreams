@@ -20,7 +20,11 @@ import { resolveServiceWrappedStreams } from './serviceWrapper.js';
 import { resolveRemuxDbMediaInfo } from '../remuxdb/wrap.js';
 import { resolveStoredMediaInfo } from '../media-info/lookup.js';
 import { idsFromVideoId, onPreloadRedirect } from '../media-info/play.js';
-import { PLAYBACK_PATH_PREFIX, withPlayPath } from '../debrid/utils.js';
+import {
+  PLAYBACK_PATH_PREFIX,
+  unwrapExternalPlayback,
+  withPlayPath,
+} from '../debrid/utils.js';
 import type { ContributionIds } from '../media-info/contribute.js';
 import type { ServiceWrapServiceTiming } from './serviceWrapper.js';
 import type { PrecomputeSubTimings } from '../streams/precomputer.js';
@@ -126,7 +130,11 @@ async function pingStreamUrls(
           );
           response.body?.cancel().catch(() => undefined);
           const location = response.headers.get('location');
-          if (location && !stream.url!.includes(PLAYBACK_PATH_PREFIX)) {
+          if (
+            location &&
+            (!stream.url!.includes(PLAYBACK_PATH_PREFIX) ||
+              unwrapExternalPlayback(stream.url!))
+          ) {
             onPreloadRedirect(play.path, stream, location, play.ids);
           }
           logger.debug('Ping request sent', {

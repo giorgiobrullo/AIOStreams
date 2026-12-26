@@ -1,6 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import {
   APIError,
+  appConfig,
   constants,
   createLogger,
   createProxy,
@@ -8,11 +9,14 @@ import {
   decodeFallbackKey,
   decodeFileInfo,
   decodeStoreAuth,
+  decryptString,
+  EXTERNAL_PLAYBACK,
   describeChainItem,
   getPlayChain,
   parsePlaybackUrl,
   resolvePlaybackTarget,
   resolveExternalTarget,
+  resolveServiceTime,
   runPlayChain,
   getSimpleTextHash,
   DistributedLock,
@@ -73,8 +77,14 @@ router.get(
 
       // Validate the clicked item decodes (preserves the 400 contract) and tells
       // us which kind it is for cross-type filtering.
-      const fileInfo = await decodeFileInfo(fileInfoRaw);
-      if (!fileInfo) {
+      // An addon's own link, wrapped so that it fails over like ours.
+      const external =
+        encryptedStoreAuth === EXTERNAL_PLAYBACK
+          ? decryptString(fileInfoRaw)
+          : undefined;
+      const externalUrl = external?.success ? external.data : undefined;
+      const fileInfo = external ? undefined : await decodeFileInfo(fileInfoRaw);
+      if (!fileInfo && !externalUrl) {
         next(
           new APIError(
             constants.ErrorCode.BAD_REQUEST,
@@ -85,7 +95,7 @@ router.get(
         return;
       }
       const clickedType: FailoverContentType =
-        fileInfo.type === 'usenet' ? 'usenet' : 'debrid';
+        fileInfo?.type === 'usenet' ? 'usenet' : 'debrid';
 
       const decodedFbk = decodeFallbackKey(fallbackKey);
       const chain = decodedFbk
@@ -214,20 +224,22 @@ router.get(
             : describeChainItem({ type: clickedType, filename }, 'clicked'),
           rank: 0,
           resolve: (signal) =>
-            resolveOwned(
-              { encryptedStoreAuth, fileInfoRaw, metadataId, filename },
-              chain?.clickedProxied,
-              signal
-            ),
+            externalUrl
+              ? resolveExternalTarget(externalUrl, { clientIp }, signal).then(
+                  (url) => maybeProxy(url, chain?.clickedProxied)
+                )
+              : resolveOwned(
+                  { encryptedStoreAuth, fileInfoRaw, metadataId, filename },
+                  chain?.clickedProxied,
+                  signal
+                ),
         },
-        ...orderedFallbacks.map(
-          (f): FailoverAttempt => ({
-            label: describeChainItem(f),
-            rank: f.rank,
-            resolve: resolveTarget(f),
-            downloads: downloads(f.serviceId),
-          })
-        ),
+        ...orderedFallbacks.map((f): FailoverAttempt => ({
+          label: describeChainItem(f),
+          rank: f.rank,
+          resolve: resolveTarget(f),
+          downloads: downloads(f.serviceId),
+        })),
       ];
 
       const runCfg = {
@@ -236,7 +248,14 @@ router.get(
         preferredGraceMs: chain?.preferredGraceMs ?? 0,
         maxWaitMs: chain?.maxWaitMs ?? 60_000,
         duplicateStaggerMs: chain?.duplicateStaggerMs ?? 0,
+        // Past the service's own limit, which leaves the download running.
+        downloadMaxWaitMs:
+          resolveServiceTime(
+            appConfig.builtins.debrid.downloadMaxWaitTime,
+            constants.QBITTORRENT_SERVICE
+          ) + 15_000,
       };
+      const lockMs = runCfg.maxWaitMs + runCfg.downloadMaxWaitMs;
 
       if (hasFailover) {
         logger.info(
@@ -273,12 +292,22 @@ router.get(
               )}:${clientIp ?? '-'}`,
               run,
               {
-                timeout: Math.max(runCfg.maxWaitMs, 180_000),
-                ttl: Math.max(runCfg.maxWaitMs, 185_000),
+                timeout: Math.max(lockMs, 180_000),
+                ttl: Math.max(lockMs + 5_000, 185_000),
               }
             )
           ).result
         : await run();
+
+      if (result.error && externalUrl) {
+        logger.warn(
+          { err: result.error },
+          "nothing resolved; redirecting to the addon's own link"
+        );
+        res.setHeader('Cache-Control', 'no-store');
+        res.redirect(307, externalUrl);
+        return;
+      }
 
       if (result.error) {
         const err = result.error;

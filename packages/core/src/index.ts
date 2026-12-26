@@ -103,6 +103,7 @@ export type {
   FailoverContentType,
   BuildPlayChainOptions,
 } from './main/play-chain.js';
+export { EXTERNAL_PLAYBACK } from './debrid/utils.js';
 export {
   runPlayChain,
   resolvePlaybackTarget,

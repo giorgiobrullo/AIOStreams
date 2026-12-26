@@ -5,6 +5,7 @@ import {
   featureFiles,
   metadataStore,
   parsePlaybackUrl,
+  unwrapExternalPlayback,
   type PlaybackTarget,
 } from '../debrid/utils.js';
 import { UsenetLibraryRepository } from '../db/repositories/usenet-library.js';
@@ -509,7 +510,10 @@ async function queuePrePlay(
   if (version.proxied) return remote(version.url);
   if (version.service === constants.TORBOX_SERVICE && infoHash) {
     const resolved = await within(
-      resolveExternalTarget(version.url, { clientIp }),
+      resolveExternalTarget(
+        unwrapExternalPlayback(version.url) ?? version.url,
+        { clientIp }
+      ),
       remaining()
     );
     return resolved ? remote(resolved) : undefined;
